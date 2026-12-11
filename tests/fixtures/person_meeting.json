@@ -1,0 +1,5 @@
+{
+  "now": "2026-12-09T10:00:00+09:00",
+  "draft": {"action":"책 돌려주기","trigger":{"kind":"person_meeting","person_id":"민수"},"prep_items":["책"],"deadline":null,"confirmed":true},
+  "context": {"event_type":"person_meeting","people":["민수"],"starts_at":"2026-12-10T12:00:00+09:00","ends_at":"2026-12-10T13:00:00+09:00","observed_at":"2026-12-09T10:00:00+09:00"}
+}

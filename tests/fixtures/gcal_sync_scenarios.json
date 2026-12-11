@@ -1,0 +1,96 @@
+{
+  "description": "Synthetic Google Calendar API v3 shaped fixtures (offline only, zero real accounts)",
+  "initial_page_1": {
+    "items": [
+      {
+        "id": "evt-minji_20261212T060000Z",
+        "recurringEventId": "evt-minji",
+        "etag": "\"etag-1\"",
+        "status": "confirmed",
+        "summary": "민지랑 카페",
+        "start": {"dateTime": "2026-12-12T15:00:00+09:00", "timeZone": "Asia/Seoul"},
+        "end": {"dateTime": "2026-12-12T16:00:00+09:00", "timeZone": "Asia/Seoul"},
+        "attendees": [{"email": "minji.a@example.invalid", "displayName": "민지"}]
+      }
+    ],
+    "nextPageToken": "page-2"
+  },
+  "initial_page_2": {
+    "items": [
+      {
+        "id": "evt-allday-1",
+        "etag": "\"etag-allday-1\"",
+        "status": "confirmed",
+        "summary": "팀 워크숍 종일",
+        "start": {"date": "2026-12-13"},
+        "end": {"date": "2026-12-14"},
+        "attendees": []
+      }
+    ],
+    "nextSyncToken": "sync-tok-1"
+  },
+  "update_change_person": {
+    "items": [
+      {
+        "id": "evt-minji_20261212T060000Z",
+        "recurringEventId": "evt-minji",
+        "etag": "\"etag-2\"",
+        "status": "confirmed",
+        "summary": "지수랑 카페",
+        "start": {"dateTime": "2026-12-12T15:30:00+09:00", "timeZone": "Asia/Seoul"},
+        "end": {"dateTime": "2026-12-12T16:30:00+09:00", "timeZone": "Asia/Seoul"},
+        "attendees": [{"email": "jisu.a@example.invalid", "displayName": "지수"}]
+      }
+    ],
+    "nextSyncToken": "sync-tok-2"
+  },
+  "cancel_event": {
+    "items": [
+      {
+        "id": "evt-minji_20261212T060000Z",
+        "recurringEventId": "evt-minji",
+        "etag": "\"etag-3\"",
+        "status": "cancelled"
+      }
+    ],
+    "nextSyncToken": "sync-tok-3"
+  },
+  "new_minji_meeting": {
+    "items": [
+      {
+        "id": "evt-minji-new-2",
+        "etag": "\"etag-new-1\"",
+        "status": "confirmed",
+        "summary": "민지 저녁 식사",
+        "start": {"dateTime": "2026-12-14T19:00:00+09:00", "timeZone": "Asia/Seoul"},
+        "end": {"dateTime": "2026-12-14T20:00:00+09:00", "timeZone": "Asia/Seoul"},
+        "attendees": [{"email": "minji.a@example.invalid", "displayName": "민지"}]
+      }
+    ],
+    "nextSyncToken": "sync-tok-4"
+  },
+  "ambiguous_same_name_event": {
+    "items": [
+      {
+        "id": "evt-ambiguous-1",
+        "etag": "\"etag-amb-1\"",
+        "status": "confirmed",
+        "summary": "민지 미팅",
+        "start": {"dateTime": "2026-12-15T14:00:00+09:00", "timeZone": "Asia/Seoul"},
+        "attendees": [
+          {"email": "minji.a@example.invalid", "displayName": "민지"},
+          {"email": "minji.b@example.invalid", "displayName": "민지"}
+        ]
+      },
+      {
+        "id": "evt-unclear-2",
+        "etag": "\"etag-amb-2\"",
+        "status": "confirmed",
+        "summary": "친구랑 점심",
+        "start": {"dateTime": "2026-12-15T12:00:00+09:00", "timeZone": "Asia/Seoul"},
+        "attendees": [{"email": "friend@example.invalid", "displayName": "친구"}]
+      }
+    ],
+    "nextSyncToken": "sync-tok-amb"
+  }
+}
