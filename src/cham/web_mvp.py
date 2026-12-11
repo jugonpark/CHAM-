@@ -14,6 +14,7 @@ Security boundaries:
 
 from __future__ import annotations
 
+import copy
 import argparse
 import json
 import sys
@@ -26,6 +27,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from .local_reminder import compute_reminder_candidates
 from .grounding import ProposedMemory
 from .korean_extractor import KST
 from .models import ChamError, ContextEvent, Principal
@@ -152,8 +154,14 @@ class WebMvpController:
         self.schedules = ScheduleService(self.service)
 
     def get_home_state(self) -> dict[str, Any]:
-        pending = self.service.list_memories(self.principal, status='pending')
-        contexts = _load_user_contexts(self.service, self.principal.user_id)
+        # A request-local engine facade freezes business time without mutating the shared controller.
+        now_utc = self.service._now()
+        service = copy.copy(self.service)
+        service.clock = lambda: now_utc
+        app = ChamLocalApp(service)
+        schedules = ScheduleService(service)
+        pending = service.list_memories(self.principal, status='pending')
+        contexts = _load_user_contexts(service, self.principal.user_id)
         active_contexts = [c for c in contexts if c.status == 'active']
         canceled_contexts = [c for c in contexts if c.status == 'canceled']
 
@@ -166,7 +174,7 @@ class WebMvpController:
         matched_counts_by_ctx: dict[str, int] = {}
         matched_ids_by_ctx: dict[str, set[str]] = {}
         for ctx in active_contexts:
-            outcome = self.app.inspect_local_meeting(self.principal, ctx)
+            outcome = app.inspect_local_meeting(self.principal, ctx)
             matched_counts_by_ctx[ctx.id] = len(outcome.opportunities)
             matched_ids_by_ctx[ctx.id] = {opp.memory_id for opp in outcome.opportunities}
             for opp in outcome.opportunities:
@@ -225,10 +233,10 @@ class WebMvpController:
             for ctx in active_contexts if ctx.source == 'sample'
         ]
 
-        today = self.service._now().astimezone(KST).date()
+        today = service._now().astimezone(KST).date()
         schedule_views = []
         groups = {'today': [], 'upcoming': [], 'past': []}
-        for ctx in self.schedules.list_schedules(self.principal):
+        for ctx in schedules.list_schedules(self.principal):
             if ctx.status != 'active':
                 continue
             linked = [{'memory_id': m.id, 'memory_revision': m.revision, 'action': m.action,
@@ -240,9 +248,41 @@ class WebMvpController:
             group = 'today' if ctx.scheduled_date == today else 'upcoming' if ctx.scheduled_date > today else 'past'
             groups[group].append(view)
         people = sorted({m.trigger.person_id for m in pending} | {p for ctx in contexts for p in ctx.people})
-        notices = [n.model_dump(mode='json') for n in self.schedules.list_notices(self.principal)]
+        notices = [n.model_dump(mode='json') for n in schedules.list_notices(self.principal)]
+
+        # Read-only projection: at most 1 pre-meeting reminder card (30m before .. just before start).
+        # Never writes to DB, schedules, or memories; strictly scoped to `self.principal` and single server clock.
+        reminder_plan = compute_reminder_candidates(
+            self.principal,
+            [c for c in contexts if c.starts_at is not None and now_utc < c.starts_at],
+            now=now_utc,
+            memories=pending,
+            lead_minutes=30,
+            grace_minutes=0,
+            require_linked_memory=True,
+        )
+        briefing_reminder: dict[str, Any] | None = None
+        if reminder_plan.candidates:
+            top = reminder_plan.candidates[0]
+            minutes_until = max(1, int((top.starts_at - now_utc).total_seconds() // 60))
+            briefing_reminder = {
+                'context_id': top.context_id,
+                'context_revision': top.context_revision,
+                'reminder_generation': top.reminder_generation,
+                'title': top.title,
+                'people': list(top.people),
+                'starts_at': top.starts_at.isoformat(),
+                'evaluated_at': now_utc.isoformat(),
+                'starts_at_kst': _fmt_kst(top.starts_at),
+                'start_time': top.starts_at.astimezone(KST).strftime('%H:%M'),
+                'minutes_until_start': minutes_until,
+                'dedupe_key': top.dedupe_key,
+                'channel_notice': '홈 브리핑 카드 · 푸시 아님',
+                'linked_memories': [m.model_dump(mode='json') for m in top.linked_memories],
+            }
 
         return {
+            'briefing_reminder': briefing_reminder,
             'notice': LOCAL_EVENT_NOTICE,
             'now_items': now_items,
             'waiting_items': waiting_items,

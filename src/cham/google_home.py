@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse, Response
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
+from datetime import datetime
+from .korean_extractor import KST
 from .google_account import principal_for
 from .models import ChamError
 from .web_mvp import WebMvpController
@@ -68,7 +70,8 @@ def fingerprint(proposal):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def install_home(app,db_path,session,csrf,lock):
+def install_home(app,db_path,session,csrf,lock,clock=None):
+    server_clock=(lambda: datetime.fromtimestamp(clock(),tz=KST)) if clock is not None else (lambda: datetime.now(KST))
     @app.exception_handler(ChamError)
     async def memory_error(req,exc):
         status=503 if exc.code in {'storage_busy','storage_error'} else 409 if exc.code in {
@@ -84,7 +87,7 @@ def install_home(app,db_path,session,csrf,lock):
         return current
 
     def controller(current):
-        return WebMvpController(db_path,user_id=principal_for(current.identity['sub']).user_id)
+        return WebMvpController(db_path,user_id=principal_for(current.identity['sub']).user_id,clock=server_clock)
 
     # Authenticate before request-model validation, including malformed anonymous writes.
     @app.middleware('http')
@@ -222,23 +225,25 @@ def render_home(csrf,view_scope,nonce):
         googleChannel.onmessage=event=>receiveGoogleView(event.data || {});
         notifyGoogleView('view',googleView);
       }
-      window.addEventListener('pagehide',function(){document.querySelector('main').hidden=true;});
+      window.addEventListener('pagehide',function(){invalidateHomeState(false);document.querySelector('main').hidden=true;});
       // END GOOGLE TAB GUARD
       function leaveGoogleView(){
         if(googleLeaving) return;
-        googleLeaving=true;
+        googleLeaving=true;invalidateHomeState(true);
         notifyGoogleView('invalidated',googleView);
         try {sessionStorage.removeItem(googleStorageKey);}catch(_){}
         document.querySelector('main').hidden=true;
         location.replace('/account');
       }
       document.getElementById('googleLogout').addEventListener('click',async function(){
+        invalidateHomeState(true);
         try {
           const r=await fetch('/auth/logout',{method:'POST',credentials:'same-origin',
             headers:{'Content-Type':'application/json','X-CHAM-CSRF':googleCsrf},body:JSON.stringify({csrf:googleCsrf})});
           if(r.ok || r.status===401 || r.status===403){leaveGoogleView();return;}
+          viewInvalidated=false;refreshState().catch(function(){});
           showToast('로그아웃을 확인하지 못했어요. 다시 시도해 주세요.');
-        }catch(_){showToast('연결하지 못했어요. 다시 로그아웃해 주세요.');}
+        }catch(_){viewInvalidated=false;refreshState().catch(function(){});showToast('연결하지 못했어요. 다시 로그아웃해 주세요.');}
       });
     '''.replace('__CSRF__',json.dumps(csrf)).replace('__VIEW__',json.dumps(view_scope))
     html=html.replace('let currentProposal = null;',bootstrap+'\n      let currentProposal = null;',1)
@@ -246,8 +251,9 @@ def render_home(csrf,view_scope,nonce):
     html=html.replace("const opts = { method: method, headers: {} };",
         "const opts = { method: method, credentials:'same-origin', headers: {'X-CHAM-CSRF':googleCsrf,'X-CHAM-View':googleView} };")
     html=html.replace('if (!res.ok) {', "if(res.status===401 || (res.status===409 && data.detail==='account_view_changed') || (res.status===403 && data.detail==='csrf_rejected')) {leaveGoogleView();throw new Error('로그인 계정이 바뀌었어요. 다시 로그인해 주세요.');}\n          if (!res.ok) {",1)
-    html=html.replace('          return data;',
-        "          if(path==='/api/state' && !googleLeaving) document.querySelector('main').hidden=false;\n          return data;",1)
+    # A late authenticated response must never unhide an invalidated account view.
+    html=html.replace('            renderState(state);',
+        "            renderState(state);\n            if(!googleLeaving) document.querySelector('main').hidden=false;",1)
     html=html.replace("await api('POST','/api/notices/refresh',{});",'// Google capture mode: notices are not integrated.')
     html=html.replace("const button=makeEl('button','btn-secondary btn-compact','저장 결과 다시 확인');",
         "const summary=googlePendingSummary(item);if(summary) panel.appendChild(makeEl('p','',summary));\n          const button=makeEl('button','btn-secondary btn-compact','저장 결과 다시 확인');")

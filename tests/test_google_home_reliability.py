@@ -119,6 +119,7 @@ def test_rendered_tab_guard_blanks_old_session_without_waiting_for_poll(case):
     const document={querySelector:()=>main};const window={addEventListener:(name,f)=>handlers[name]=f};
     class BroadcastChannel{constructor(name){this.name=name;}postMessage(v){sent.push(v);}}
     function leaveGoogleView(){left++;}
+    function invalidateHomeState(){}
     '''+guard+'\nconst testCase='+json.dumps(case)+''';
     if(testCase==='same'){receiveGoogleView({kind:'view',view:'view-a'});assert.equal(left,0);}
     if(testCase==='changed'){receiveGoogleView({kind:'view',view:'view-b'});assert.equal(left,1);}

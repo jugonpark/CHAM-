@@ -415,7 +415,7 @@ def create_app(config,provider,db_path,clock=time.time,*,home_enabled=False):
 
     if home_enabled:
         from .google_home import install_home
-        install_home(app,db_path,session,csrf,lock)
+        install_home(app,db_path,session,csrf,lock,clock=clock)
     return app
 
 

@@ -354,6 +354,10 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     ::selection { background:var(--accent-soft); color:var(--ink); }
     input,textarea { caret-color:var(--accent); }
     @media(max-width:340px) { .schedule-form-row { grid-template-columns:minmax(0,1fr); gap:0; } }
+    .briefing-reminder-section { margin: 0 0 18px; }
+    .briefing-card { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: var(--radius); padding: 14px; overflow-wrap: anywhere; }
+    .briefing-card .item-title { font-size: 18px; margin: 4px 0 6px; }
+    .briefing-card .btn-row { margin-top: 10px; }
   </style>
 </head>
 <body>
@@ -371,6 +375,11 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     <section id="writeRecovery" class="connection-error" aria-label="저장 결과 확인" hidden></section>
 
     <!-- 1. 떠오른 걸 적기 -->
+    <section id="briefingReminderSection" class="briefing-reminder-section" aria-labelledby="briefingReminderHeading" hidden>
+      <h2 id="briefingReminderHeading" class="sr-only">다가오는 약속 리마인더</h2>
+      <article id="briefingReminderCard" class="briefing-card"></article>
+    </section>
+
     <section class="capture-section" aria-labelledby="captureHeading">
       <h2 class="section-title" id="captureHeading">
         잊기 전에 한 줄
@@ -540,6 +549,11 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       let currentProposal = null;
       let deadlineCleared = false;
       let reqCounter = 0;
+      let briefingExpiryTimer=null;
+      let reminderRequestStarted=0;
+      let stateVersion=0;
+      let appliedStateVersion=0;
+      let viewInvalidated=false;
       let lastState = null;
       let editingSchedule = null;
       let scheduleBusy = false;
@@ -629,6 +643,8 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       }
 
       async function api(method, path, body) {
+        if(viewInvalidated) throw new Error('로그인 화면에서 다시 시작해 주세요.');
+        if(method!=='GET') invalidateHomeState(false);
         const opts = { method: method, headers: {} };
         if (body !== undefined) {
           opts.headers['Content-Type'] = 'application/json; charset=utf-8';
@@ -648,10 +664,118 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           recallStateReady = false; updateRecallMascot();
           if (error.status) throw error;
           throw new Error('연결하지 못했어요. 입력은 보존했어요. 저장 결과가 불확실하면 같은 요청으로 다시 시도해 주세요.');
-        } finally { clearTimeout(timeout); }
+        } finally {
+          clearTimeout(timeout);
+          // Also reject reads sampled while a mutation was still in flight.
+          if(method!=='GET') invalidateHomeState(false);
+        }
+      }
+
+      function invalidateHomeState(permanent) {
+        stateVersion+=1;
+        if(permanent) viewInvalidated=true;
+        clearBriefingReminder();
+        recallStateReady=false;updateRecallMascot();
+      }
+
+      function clearBriefingReminder() {
+        clearTimeout(briefingExpiryTimer);briefingExpiryTimer=null;
+        const section = document.getElementById('briefingReminderSection');
+        const card = document.getElementById('briefingReminderCard');
+        if (!section || !card) return;
+        clearChildren(card);
+        delete card.dataset.contextId;
+        delete card.dataset.generation;
+        delete card.dataset.dedupeKey;
+        section.hidden = true;
+      }
+
+      function renderBriefingReminder(state) {
+        const section = document.getElementById('briefingReminderSection');
+        const card = document.getElementById('briefingReminderCard');
+        if (!section || !card) return;
+        const item = state && state.briefing_reminder;
+        if (!item || !item.linked_memories || !item.linked_memories.length) {
+          clearBriefingReminder();
+          return;
+        }
+        clearBriefingReminder();
+        // Server time decides eligibility; monotonic elapsed time only bounds response latency.
+        const remaining=Date.parse(item.starts_at)-Date.parse(item.evaluated_at)
+          -Math.max(0,performance.now()-reminderRequestStarted);
+        if(!Number.isFinite(remaining) || remaining<=0) return;
+        briefingExpiryTimer=setTimeout(clearBriefingReminder,remaining);
+        card.dataset.contextId = item.context_id;
+        card.dataset.generation = String(item.reminder_generation);
+        card.dataset.dedupeKey = item.dedupe_key;
+
+        const badges = makeEl('div', 'badge-row');
+        const timePart = item.start_time ? item.start_time + ' · ' : '';
+        badges.appendChild(makeEl('span', 'badge accent', timePart + item.minutes_until_start + '분 뒤 약속'));
+        badges.appendChild(makeEl('span', 'badge warn', item.channel_notice || '홈 브리핑 카드 · 푸시 아님'));
+        card.appendChild(badges);
+
+        const firstMem = item.linked_memories[0];
+        const extraCount = item.linked_memories.length - 1;
+        const headingText = firstMem.person_id + ' 만나면 ' + firstMem.action + (extraCount > 0 ? ' 외 ' + extraCount + '건' : '');
+        card.appendChild(makeEl('div', 'item-title', headingText));
+
+        const prepText = firstMem.prep_items && firstMem.prep_items.length ? ' · 준비물: ' + firstMem.prep_items.join(', ') : '';
+        card.appendChild(makeEl('p', 'helper', '약속: ' + item.title + (item.starts_at_kst ? ' (' + item.starts_at_kst + ')' : '') + prepText));
+
+        const actions = makeEl('div', 'btn-row');
+        const doneBtn = makeEl('button', 'btn-primary', '완료');
+        doneBtn.type = 'button';
+        doneBtn.dataset.action = 'briefing-complete-memory';
+        doneBtn.addEventListener('click', async function () {
+          if (doneBtn.disabled) return; doneBtn.disabled = true;
+          try {
+            await durableWrite('/api/memories/complete', {
+              memory_id: firstMem.memory_id,
+              expected_revision: firstMem.memory_revision,
+            });
+            clearBriefingReminder();
+            showToast('완료했어요. 리마인더 카드를 숨겼고 새 약속에도 다시 뜨지 않아요.');
+            await refreshState(true);
+          } catch (err) {
+            showToast(err.message);
+          } finally { doneBtn.disabled = false; }
+        });
+        actions.appendChild(doneBtn);
+
+        const editBtn = makeEl('button', 'btn-secondary btn-compact', '약속 수정');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', function () {
+          const matched = (state.schedules || []).find(function (s) { return s.id === item.context_id; });
+          if (matched) openSchedule(matched);
+        });
+        actions.appendChild(editBtn);
+
+        const cancelBtn = makeEl('button', 'btn-danger-soft btn-compact', '약속 취소');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', async function () {
+          if (cancelBtn.disabled) return; cancelBtn.disabled = true;
+          try {
+            await durableWrite('/api/schedules/cancel', {
+              context_id: item.context_id,
+              expected_revision: item.context_revision,
+            });
+            clearBriefingReminder();
+            showToast('약속만 취소했어요. 카드는 숨기고 기억은 대기 목록에 남겨 두었어요.');
+            await refreshState(true);
+          } catch (err) {
+            showToast(err.message);
+          } finally { cancelBtn.disabled = false; }
+        });
+        actions.appendChild(cancelBtn);
+
+        card.appendChild(actions);
+        section.hidden = false;
       }
 
       function renderState(state) {
+        if(viewInvalidated){clearBriefingReminder();return;}
+        renderBriefingReminder(state);
         recallStateReady = false; updateRecallMascot();
         lastState = state;
         renderSchedules(state);
@@ -834,23 +958,33 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       }
 
       async function refreshState(afterWrite) {
+        if(viewInvalidated) return null;
         if (refreshPending) {
           if (!afterWrite) return refreshPending;
           try { await refreshPending; } catch (_) {}
           return refreshState(false);
         }
-        recallStateReady = false; updateRecallMascot();
+        recallStateReady=false;updateRecallMascot();
         refreshPending = (async function(){
+          let reqVersion=stateVersion;
           try {
             await api('POST','/api/notices/refresh',{});
+            reqVersion=stateVersion;
+            const started=performance.now();
             const state = await api('GET', '/api/state');
+            if(viewInvalidated || reqVersion!==stateVersion) return null;
+            appliedStateVersion=reqVersion;
+            reminderRequestStarted=started;
             renderState(state);
-            document.getElementById('connectionError').hidden = true;
+            document.getElementById('connectionError').hidden=true;
             return state;
-          } catch (err) {
-            document.getElementById('connectionError').hidden = false;
+          } catch(err) {
+            if(!viewInvalidated && reqVersion===stateVersion){
+              clearBriefingReminder();
+              document.getElementById('connectionError').hidden=false;
+            }
             throw err;
-          } finally { refreshPending = null; }
+          } finally {refreshPending=null;}
         })();
         return refreshPending;
       }
