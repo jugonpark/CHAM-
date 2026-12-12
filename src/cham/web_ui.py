@@ -389,10 +389,15 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       <label class="sr-only" for="utteranceInput">한 문장 입력 (날짜 없이도 가능)</label>
       <input
         id="utteranceInput"
+        lang="ko"
+        enterkeyhint="done"
+        autocapitalize="off"
+        aria-describedby="captureHint"
         type="text"
         placeholder="민지 만나면 우산 돌려줘야지"
         autocomplete="off"
       />
+      <p id="captureHint" class="helper">입력한 문장은 초안에서 확인해요. 저장은 ‘기억하기’를 눌러 주세요.</p>
       <div class="btn-row">
         <button id="proposeBtn" type="button" class="btn-primary">초안 보기</button>
       </div>
@@ -1204,15 +1209,44 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         updateDraftSummary();
       });
 
-      document.getElementById('proposeBtn').addEventListener('click', async function () {
+      // BEGIN MOBILE CAPTURE
+      const captureInput=document.getElementById('utteranceInput');
+      let captureComposing=false;
+      let captureCompositionEnded=-Infinity;
+      captureInput.addEventListener('compositionstart',function(){captureComposing=true;});
+      captureInput.addEventListener('compositionend',function(){
+        captureComposing=false;captureCompositionEnded=performance.now();
+      });
+      captureInput.addEventListener('blur',function(){
+        if(captureComposing){captureComposing=false;captureCompositionEnded=performance.now();}
+      });
+      captureInput.addEventListener('input',function(){
+        if(currentProposal && captureInput.value!==currentProposal.source_utterance) hideDraft();
+      });
+      captureInput.addEventListener('keydown',function(evt){
+        // Retain native IME confirmation. 50ms is a conservative heuristic, pending real-device checks.
+        if(captureComposing || evt.isComposing || evt.keyCode===229 || evt.which===229 || evt.key==='Process'
+           || performance.now()-captureCompositionEnded<=50) return;
+        if((evt.key!=='Enter' && evt.keyCode!==13) || evt.repeat || evt.shiftKey || evt.altKey || evt.ctrlKey || evt.metaKey) return;
+        evt.preventDefault();
+        return requestCaptureDraft();
+      });
+
+      async function requestCaptureDraft() {
         const input = document.getElementById('utteranceInput');
+        const button = document.getElementById('proposeBtn');
+        if(button.disabled || captureComposing || viewInvalidated) return;
+        const sourceText=input.value;
+        if(!sourceText.trim()){showToast('기억할 내용을 한 줄 적어 주세요.');return;}
+        button.disabled=true;
         const clarBox = document.getElementById('clarificationBox');
         clarBox.classList.add('hidden');
         clearChildren(clarBox);
         hideDraft();
-
         try {
-          const res = await api('POST', '/api/propose', { utterance: input.value });
+          const res = await api('POST', '/api/propose', { utterance: sourceText });
+          if(viewInvalidated) return;
+          if(input.value!==sourceText){showToast('입력이 바뀌었어요. 초안을 다시 확인해 주세요.');return;}
           if (res.abstained || !res.proposals || res.proposals.length === 0) {
             clarBox.classList.remove('hidden');
             clarBox.appendChild(makeEl('strong', '', '아직 저장하지 않았어요'));
@@ -1223,9 +1257,11 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           }
           showDraft(res.proposals[0]);
         } catch (err) {
-          showToast(err.message);
-        }
-      });
+          if(!viewInvalidated) showToast(err.message);
+        } finally {button.disabled=false;}
+      }
+      document.getElementById('proposeBtn').addEventListener('click',requestCaptureDraft);
+      // END MOBILE CAPTURE
 
       document.getElementById('rejectDraftBtn').addEventListener('click', async function () {
         if (!currentProposal) return;
